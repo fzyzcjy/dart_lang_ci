@@ -7,6 +7,15 @@ on:
         description: 'Dart SDK git ref to build, e.g. 3.11.0 or a commit SHA'
         required: true
         default: '3.11.0'
+      sanitizer:
+        description: 'Sanitizer to build; use all for a complete new release'
+        type: choice
+        default: all
+        options: [all, asan, msan, lsan, tsan, ubsan]
+      release_tag:
+        description: 'Existing release for this Dart ref to complete; leave empty for a new release'
+        type: string
+        default: ''
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,13 +30,30 @@ jobs:
 
     outputs:
       release_tag: ${{ steps.tag.outputs.release_tag }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
 
     steps:
+      - uses: actions/checkout@v4
+      - name: Select sanitizers
+        id: matrix
+        env:
+          SDK_SANITIZER: ${{ inputs.sanitizer }}
+        run: python3 .github/sanitizer_matrix.py "$SDK_SANITIZER" >> "$GITHUB_OUTPUT"
       - name: Generate release tag
         id: tag
+        env:
+          SDK_RELEASE_TAG: ${{ inputs.release_tag }}
+          DART_REF: ${{ inputs.dart_ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euxo pipefail
-          TAG=Build_$(date +"%Y.%m.%d_%H-%M-%S")
+          TAG="$SDK_RELEASE_TAG"
+          if [[ -z "$TAG" ]]; then
+            TAG=Build_$(date +"%Y.%m.%d_%H-%M-%S")
+          else
+            printf -v expectedDartRef 'Dart ref: `%s`' "$DART_REF"
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body | grep -F -- "$expectedDartRef"
+          fi
           echo "release_tag=$TAG" >> $GITHUB_OUTPUT
 
   build-upload:
@@ -42,40 +68,12 @@ jobs:
 
     strategy:
       fail-fast: false
-      matrix:
-        info:
-          - out_dir: ReleaseASANX64
-            build_sanitizer_flag: asan
-            options_prefix: ASAN
-            options_value: 'handle_segv=0:detect_leaks=1:detect_stack_use_after_return=0:disable_coredump=0:abort_on_error=1'
-            experimental: false
-
-          - out_dir: ReleaseMSANX64
-            build_sanitizer_flag: msan
-            options_prefix: MSAN
-            options_value: 'handle_segv=0:detect_leaks=1:detect_stack_use_after_return=0:disable_coredump=0:abort_on_error=1'
-            experimental: false
-
-          - out_dir: ReleaseLSANX64
-            build_sanitizer_flag: lsan
-            options_prefix: ASAN # not a typo - https://github.com/dart-lang/sdk/issues/54204
-            options_value: 'handle_segv=0:detect_leaks=1:detect_stack_use_after_return=0:disable_coredump=0:abort_on_error=1'
-            experimental: false
-
-          - out_dir: ReleaseTSANX64
-            build_sanitizer_flag: 'tsan dart'
-            options_prefix: TSAN
-            options_value: 'handle_segv=0:disable_coredump=0:abort_on_error=1'
-            experimental: true
-
-          - out_dir: ReleaseUBSANX64
-            build_sanitizer_flag: ubsan
-            options_prefix: UBSAN
-            options_value: 'handle_segv=0:disable_coredump=0:abort_on_error=1'
-            experimental: true
+      matrix: ${{ fromJSON(needs.generate-tag.outputs.matrix) }}
 
     steps:
       # ref: https://github.com/dart-lang/sdk/wiki/Building
+
+      - uses: actions/checkout@v4
 
       - run: echo 'release_tag=${{ needs.generate-tag.outputs.release_tag }}'
 
@@ -102,6 +100,12 @@ jobs:
           gclient sync
           git rev-parse HEAD | tee ../../dart-sdk-commit.txt
           ls -al
+
+      # Restore the build-only workaround used by the last successful TSAN SDK release.
+      # This changes tools/build.py's child-process environment, not SDK runtime defaults.
+      - if: matrix.info.out_dir == 'ReleaseTSANX64'
+        name: Apply Dart TSAN snapshot-build workaround
+        run: git -C dart-sdk/sdk apply "$GITHUB_WORKSPACE/.github/dart-tsan-build-options.patch"
 
       # https://github.com/dart-lang/sdk/blob/master/docs/Debugging-Dart-VM-with-AddressSanitizer.md
       - run: |
