@@ -132,7 +132,7 @@ jobs:
             echo '## Dart sanitizer artifact'
             echo
             echo '- Dart ref: `${{ inputs.dart_ref }}`'
-            echo "- Dart commit: `$(cat dart-sdk-commit.txt)`"
+            echo '- Dart commit: `'"$(cat dart-sdk-commit.txt)"'`'
             echo '- Sanitizer output directory: `${{ matrix.info.out_dir }}`'
             echo '- Dart version: `'"$(cat dart-version.txt)"'`'
             echo '- SHA256: `'"$(cat ${{ env.OUTPUT_FILENAME }}.sha256)"'`'
